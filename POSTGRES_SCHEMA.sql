@@ -188,6 +188,25 @@ CREATE TABLE IF NOT EXISTS admins (
   updated_at TIMESTAMP DEFAULT NOW()
 );
 
+-- Admin login columns (added 2026-10 for AdminGate password auth)
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS login_email TEXT;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS password_salt TEXT;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS password_hash TEXT;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS password_set_at TIMESTAMP;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS session_token TEXT;
+ALTER TABLE admins ADD COLUMN IF NOT EXISTS session_active_at TIMESTAMP;
+
+-- Default admin login, seeded ONLY while admins table is empty.
+-- Never overwrites an existing admin or changed password.
+-- Default: login=admin / password=Admin@123 (change at first sign-in)
+INSERT INTO admins (name, email, login_email, access_level, status,
+                    password_salt, password_hash, password_set_at)
+SELECT 'Administrator', NULL, 'admin', 'full', 'active',
+       '641a44a4f16a638633d26b920f5852f3',
+       'c526f351bf0824c2f636d34a37d1fc4995170299bd1f0c5342c87905025f40f0',
+       NOW()
+WHERE NOT EXISTS (SELECT 1 FROM admins);
+
 -- Hub spaces table (physical / virtual hubs, e.g. Lagos Innovation Hub)
 CREATE TABLE IF NOT EXISTS hub_spaces (
   hub_id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
@@ -275,6 +294,7 @@ CREATE INDEX IF NOT EXISTS idx_partner_fees_active ON partner_fees(active);
 -- Login-email uniqueness (teacher/partner logins are minted in the school
 -- portal; duplicate emails are rejected with Postgres error 23505, which the
 -- portal pages translate into "that login email is already used").
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_login_email ON admins(login_email);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_teachers_login_email ON teachers(login_email);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_partners_login_email ON partners(login_email);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_partner_fees_unique ON partner_fees(sponsor_id, course);
