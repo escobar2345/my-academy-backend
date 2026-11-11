@@ -27,6 +27,7 @@ from datetime import datetime, date, timedelta
 
 from flask import Flask, jsonify, request, Response, stream_with_context, send_file
 from flask_cors import CORS
+import requests
 
 # ---- load backend/.env BEFORE anything that reads the AI keys ----
 # ai_learning_system_v4 (14).py reads NVIDIA_API_KEY at import time, and the
@@ -69,6 +70,10 @@ import boirsu  # noqa: E402  (career roadmaps, student management, AI launch)
 
 app = Flask(__name__)
 CORS(app)
+
+_jobs_cache = {"expires_at": 0.0, "jobs": []}
+_jobs_cache_lock = threading.Lock()
+_JOBS_CACHE_TTL_SECONDS = 12 * 60 * 60
 
 # ------------------------------------------------------------------
 # SSE (Server-Sent Events) â€” one broadcast hub, many browser clients
@@ -121,6 +126,133 @@ def stream():
 def health():
     return jsonify({"ok": True, "service": "boi-rsu-realtime-api",
                     "clients": len(_subscribers)})
+
+
+def _nvidia_job_list(content):
+    """Parse the model's JSON array, including a fenced JSON response."""
+    if not isinstance(content, str):
+        return []
+    cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", content, flags=re.IGNORECASE)
+    try:
+        parsed = json.loads(cleaned)
+    except ValueError:
+        start, end = cleaned.find("["), cleaned.rfind("]")
+        if start < 0 or end < start:
+            return []
+        try:
+            parsed = json.loads(cleaned[start:end + 1])
+        except ValueError:
+            return []
+    return [item for item in parsed if isinstance(item, dict)] if isinstance(parsed, list) else []
+
+
+@app.get("/api/jobs")
+def job_listings():
+    """Fetch and cache job listings using server-side provider credentials."""
+    now = time.time()
+    with _jobs_cache_lock:
+        if _jobs_cache["jobs"] and _jobs_cache["expires_at"] > now:
+            return jsonify({"jobs": _jobs_cache["jobs"], "cached": True, "warnings": []})
+
+    nvidia_key = os.environ.get("NVIDIA_API_KEY", "").strip()
+    apify_token = os.environ.get("APIFY_TOKEN", "").strip()
+    if not nvidia_key and not apify_token:
+        return jsonify({
+            "jobs": [],
+            "error": "Job search is not configured. Add NVIDIA_API_KEY and/or APIFY_TOKEN to the backend .env file.",
+        }), 503
+
+    warnings = []
+    ai_jobs = []
+    apify_jobs = []
+
+    if nvidia_key:
+        try:
+            response = requests.post(
+                "https://integrate.api.nvidia.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {nvidia_key}", "Content-Type": "application/json"},
+                json={
+                    "model": "nvidia/llama-3.1-70b-instruct",
+                    "messages": [{"role": "user", "content": (
+                        "Generate 10 job listings for technology and digital roles. Each item must include "
+                        "title, company, location, type, price, description, responsibilities, requiredSkills "
+                        "(array of 4-6 skills), experienceLevel, category, and applyUrl. Return a JSON array only."
+                    )}],
+                    "temperature": 0.7,
+                },
+                timeout=(8, 45),
+            )
+            if not response.ok:
+                warnings.append(f"NVIDIA returned HTTP {response.status_code}.")
+            else:
+                payload = response.json()
+                choices = payload.get("choices") or []
+                content = choices[0].get("message", {}).get("content", "") if choices else ""
+                ai_jobs = _nvidia_job_list(content)
+                if not ai_jobs:
+                    warnings.append("NVIDIA returned no parseable job listings.")
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            warnings.append(f"NVIDIA job search failed: {str(exc)[:180]}")
+    else:
+        warnings.append("NVIDIA_API_KEY is not configured.")
+
+    if apify_token:
+        try:
+            response = requests.post(
+                "https://api.apify.com/v2/acts/job-search~job-search/run-sync-get-dataset-items",
+                headers={"Authorization": f"Bearer {apify_token}", "Content-Type": "application/json"},
+                json={
+                    "searchTerms": ["software engineer", "frontend developer", "backend developer", "AI automation"],
+                    "country": "US",
+                    "maxResults": 15,
+                    "includeSalary": True,
+                    "includeDescription": True,
+                },
+                timeout=(8, 60),
+            )
+            if not response.ok:
+                warnings.append(f"Apify returned HTTP {response.status_code}.")
+            else:
+                payload = response.json()
+                if isinstance(payload, list):
+                    apify_jobs = [item for item in payload if isinstance(item, dict)]
+                elif isinstance(payload, dict):
+                    items = payload.get("jobs") or payload.get("items") or payload.get("results") or []
+                    apify_jobs = [item for item in items if isinstance(item, dict)]
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            warnings.append(f"Apify job search failed: {str(exc)[:180]}")
+    else:
+        warnings.append("APIFY_TOKEN is not configured.")
+
+    unique_jobs = []
+    seen = set()
+    for index, item in enumerate(ai_jobs + apify_jobs):
+        job = dict(item)
+        job.setdefault("title", job.get("jobTitle") or job.get("positionName") or "")
+        job.setdefault("company", job.get("companyName") or job.get("employer") or "")
+        job.setdefault("location", job.get("locationName") or job.get("formattedLocation") or "")
+        job.setdefault("description", job.get("jobDescription") or "")
+        job.setdefault("type", job.get("employmentType") or job.get("jobType") or "")
+        job.setdefault("price", job.get("salary") or job.get("salaryRange") or "")
+        job.setdefault("category", job.get("jobCategory") or "Technology")
+        key = str(job.get("id") or job.get("jobId") or job.get("applyUrl") or job.get("url")
+                  or f"{job['title']}:{job['company']}:{index}")
+        if key in seen:
+            continue
+        seen.add(key)
+        job["id"] = key
+        unique_jobs.append(job)
+
+    if not unique_jobs:
+        return jsonify({
+            "jobs": [],
+            "error": "; ".join(warnings) or "No job listings were returned. Please try again later.",
+            "warnings": warnings,
+        }), 502
+
+    with _jobs_cache_lock:
+        _jobs_cache.update(jobs=unique_jobs, expires_at=time.time() + _JOBS_CACHE_TTL_SECONDS)
+    return jsonify({"jobs": unique_jobs, "cached": False, "warnings": warnings})
 
 
 # ------------------------------------------------------------------
