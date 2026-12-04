@@ -127,6 +127,17 @@ LLM_MODEL_NAME=qwen-plus
 ZEP_API_KEY=your_zep_api_key
 ```
 
+Job Offer listings (`GET /api/jobs`) also read these optional variables (see `.env.example`):
+
+```env
+JOBS_REFRESH_HOURS=12
+JOBS_MAX=20
+PEXELS_API_KEY=
+UNSPLASH_ACCESS_KEY=
+```
+
+`JOBS_REFRESH_HOURS` is how long a feed stays cached (default 12). `JOBS_MAX` is how many newest jobs are kept (default 20). `PEXELS_API_KEY` and `UNSPLASH_ACCESS_KEY` supply a landscape photo when a listing has no company logo. Each job then includes `imageUrl` and, for stock photos, `imageCredit` (`name`, `url`, `source`, `sourceUrl`). With no logo and no key, `imageUrl` is null.
+
 #### 2. 安装依赖
 
 ```bash

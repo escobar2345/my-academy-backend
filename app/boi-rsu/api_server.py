@@ -67,13 +67,13 @@ import boirsu  # noqa: E402  (career roadmaps, student management, AI launch)
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import boirsu  # noqa: E402  (career roadmaps, student management, AI launch)
+import job_listings as job_feed  # noqa: E402  (job feed ids, freshness, card images)
 
 app = Flask(__name__)
 CORS(app)
 
 _jobs_cache = {"expires_at": 0.0, "jobs": []}
 _jobs_cache_lock = threading.Lock()
-_JOBS_CACHE_TTL_SECONDS = 12 * 60 * 60
 
 # ------------------------------------------------------------------
 # SSE (Server-Sent Events) â€” one broadcast hub, many browser clients
@@ -151,8 +151,9 @@ def job_listings():
     """Fetch and cache job listings using server-side provider credentials."""
     now = time.time()
     with _jobs_cache_lock:
-        if _jobs_cache["jobs"] and _jobs_cache["expires_at"] > now:
-            return jsonify({"jobs": _jobs_cache["jobs"], "cached": True, "warnings": []})
+        previous = list(_jobs_cache["jobs"])
+        if previous and _jobs_cache["expires_at"] > now:
+            return jsonify({"jobs": previous, "cached": True, "warnings": []})
 
     nvidia_key = os.environ.get("NVIDIA_API_KEY", "").strip()
     apify_token = os.environ.get("APIFY_TOKEN", "").strip()
@@ -224,35 +225,35 @@ def job_listings():
     else:
         warnings.append("APIFY_TOKEN is not configured.")
 
-    unique_jobs = []
-    seen = set()
-    for index, item in enumerate(ai_jobs + apify_jobs):
-        job = dict(item)
-        job.setdefault("title", job.get("jobTitle") or job.get("positionName") or "")
-        job.setdefault("company", job.get("companyName") or job.get("employer") or "")
-        job.setdefault("location", job.get("locationName") or job.get("formattedLocation") or "")
-        job.setdefault("description", job.get("jobDescription") or "")
-        job.setdefault("type", job.get("employmentType") or job.get("jobType") or "")
-        job.setdefault("price", job.get("salary") or job.get("salaryRange") or "")
-        job.setdefault("category", job.get("jobCategory") or "Technology")
-        key = str(job.get("id") or job.get("jobId") or job.get("applyUrl") or job.get("url")
-                  or f"{job['title']}:{job['company']}:{index}")
-        if key in seen:
-            continue
-        seen.add(key)
-        job["id"] = key
-        unique_jobs.append(job)
-
-    if not unique_jobs:
+    jobs = job_feed.assemble_jobs(
+        ai_jobs,
+        apify_jobs,
+        previous,
+        limit=job_feed.jobs_max(),
+    )
+    if not jobs:
         return jsonify({
             "jobs": [],
             "error": "; ".join(warnings) or "No job listings were returned. Please try again later.",
             "warnings": warnings,
         }), 502
 
+    # Image lookup is best-effort: a timeout or a missing key never fails the feed.
+    try:
+        job_feed.attach_job_images(jobs)
+    except Exception as exc:
+        warnings.append("Job images were skipped: %s" % str(exc)[:180])
+        for job in jobs:
+            job["imageUrl"] = None
+            job["imageCredit"] = None
+    if not job_feed.stock_photos_configured() and any(not job.get("imageUrl") for job in jobs):
+        warnings.append(
+            "PEXELS_API_KEY and UNSPLASH_ACCESS_KEY are not set; jobs without a company logo have imageUrl null."
+        )
+
     with _jobs_cache_lock:
-        _jobs_cache.update(jobs=unique_jobs, expires_at=time.time() + _JOBS_CACHE_TTL_SECONDS)
-    return jsonify({"jobs": unique_jobs, "cached": False, "warnings": warnings})
+        _jobs_cache.update(jobs=jobs, expires_at=time.time() + job_feed.jobs_refresh_seconds())
+    return jsonify({"jobs": jobs, "cached": False, "warnings": warnings})
 
 
 # ------------------------------------------------------------------
