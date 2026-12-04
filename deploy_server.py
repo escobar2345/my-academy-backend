@@ -10,7 +10,7 @@ ONE process on ONE port ($PORT):
     /api/auth/*      -> partner_auth.py  (parent + partner login)
     /api/{ai,stream,students,student,attendance,assignment,careers,
           roadmap,progress,paystack,textbooks,classroom,timetable,
-          start-ai-class,videos,portal,library}
+          start-ai-class,videos,portal,library,jobs}
                      -> api_server.py    (classroom, AI, payments, textbooks,
                                           school-portal DB, student library)
     /api/* , /health -> main boirsu app  (run.py create_app)
@@ -76,6 +76,9 @@ API_SERVER_PREFIXES = (
     # (Locally they worked because vite.config.js proxies them to :5055.)
     "/api/portal",
     "/api/library",
+    # Job Offer page (src/views/JobOffer.vue -> GET /api/jobs). The handler
+    # lives on api_server; the main app has no such route.
+    "/api/jobs",
 )
 
 # ---- Static frontend (built by `npm run build` into frontend/dist) ----
