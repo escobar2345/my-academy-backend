@@ -19,10 +19,6 @@ dependencies = [
     # Zep Cloud
     "zep-cloud==3.13.0",
     
-    # OASIS 社交媒体模拟
-    "camel-oasis==0.2.5",
-    "camel-ai==0.2.78",
-    
     # 文件处理
     "PyMuPDF>=1.24.0",
     # 编码检测（支持非UTF-8编码的文本文件）
@@ -32,6 +28,9 @@ dependencies = [
     # 工具库
     "python-dotenv>=1.0.0",
     "pydantic>=2.0.0",
+    "requests>=2.31.0",
+    "beautifulsoup4>=4.12.0",
+    "psycopg2-binary>=2.9",
 ]
 
 [project.optional-dependencies]
@@ -40,6 +39,13 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "pipreqs>=0.5.0",
 ]
+simulation = [
+    "camel-oasis==0.2.5",
+    "camel-ai==0.2.78",
+]
+
+[tool.vercel]
+entrypoint = "wsgi:app"
 
 [build-system]
 requires = ["hatchling"]

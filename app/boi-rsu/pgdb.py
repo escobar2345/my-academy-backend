@@ -88,11 +88,18 @@ def _load_env_file():
 
 _load_env_file()
 
-DATABASE_URL = (
-    os.environ.get("DATABASE_URL")
-    or os.environ.get("POSTGRES_URL")
-    or "postgresql://postgres:postgres@localhost:5432/mirofish"
-)
+# Local and Railway keep the old localhost default so a laptop Postgres
+# still works with an empty .env. On Vercel there is no local Postgres;
+# inventing that URL made every portal call wait on 127.0.0.1 and 500.
+_EXPLICIT_DATABASE_URL = (
+    os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL") or ""
+).strip()
+if _EXPLICIT_DATABASE_URL:
+    DATABASE_URL = _EXPLICIT_DATABASE_URL
+elif os.environ.get("VERCEL"):
+    DATABASE_URL = ""
+else:
+    DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/mirofish"
 
 # Pool sizing — tune for production via backend/.env, e.g.:
 #   DB_POOL_MIN=2
@@ -100,8 +107,13 @@ DATABASE_URL = (
 #   DB_STATEMENT_TIMEOUT_MS=15000   # kill queries stuck > 15s
 # With multiple server processes, total connections = MAX x processes.
 # Beyond ~40-50 total connections, put PgBouncer in front of PostgreSQL.
-DB_POOL_MIN = max(1, int(os.environ.get("DB_POOL_MIN", "2")))
-DB_POOL_MAX = max(DB_POOL_MIN, int(os.environ.get("DB_POOL_MAX", "8")))
+# Each Vercel instance would otherwise open up to 8 connections. A few
+# concurrent instances then exhaust a small Postgres max_connections and
+# every request starts failing. Default to a tiny pool there; Railway and
+# local dev keep the previous default unless DB_POOL_* is set.
+_ON_VERCEL = bool(os.environ.get("VERCEL"))
+DB_POOL_MIN = max(1, int(os.environ.get("DB_POOL_MIN", "1" if _ON_VERCEL else "2")))
+DB_POOL_MAX = max(DB_POOL_MIN, int(os.environ.get("DB_POOL_MAX", "2" if _ON_VERCEL else "8")))
 DB_STATEMENT_TIMEOUT_MS = int(os.environ.get("DB_STATEMENT_TIMEOUT_MS", "15000"))
 
 _pool = None
@@ -111,18 +123,33 @@ _jsonb_cols = {}          # table -> set[columns] that are JSONB (write adaptati
 INIT_ERROR = None
 
 
+def _dsn_with_timeout(dsn):
+    """Fail fast when the database host is unreachable (don't hang cold start)."""
+    if not dsn or "connect_timeout" in dsn:
+        return dsn
+    if "://" in dsn:
+        sep = "&" if "?" in dsn else "?"
+        return dsn + sep + "connect_timeout=5"
+    return dsn + " connect_timeout=5"
+
+
 def _get_pool():
     global _pool, INIT_ERROR
     if psycopg2 is None:
         raise RuntimeError(
             "psycopg2 is not installed. Install with: pip install psycopg2-binary"
         )
+    if not DATABASE_URL:
+        raise RuntimeError(
+            "DATABASE_URL is not set. Add the Postgres URL in the Vercel project settings."
+        )
     if _pool is None:
         with _pool_lock:
             if _pool is None:
                 try:
                     _pool = psycopg2.pool.ThreadedConnectionPool(
-                        minconn=DB_POOL_MIN, maxconn=DB_POOL_MAX, dsn=DATABASE_URL,
+                        minconn=DB_POOL_MIN, maxconn=DB_POOL_MAX,
+                        dsn=_dsn_with_timeout(DATABASE_URL),
                         options=f"-c statement_timeout={DB_STATEMENT_TIMEOUT_MS}",
                     )
                 except Exception as e:
@@ -145,6 +172,32 @@ def _schema_path():
     return None
 
 
+def _split_sql(sql):
+    """Split a SQL script into statements psycopg2 can execute one at a time.
+
+    `cursor.execute()` rejects multiple commands ("can't execute more than
+    one command"). Sending POSTGRES_SCHEMA.sql in one call aborted schema
+    init, so the first portal/auth/student query failed and the API looked
+    down even though the process was running.
+    """
+    statements = []
+    buf = []
+    for line in sql.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        buf.append(line)
+        if stripped.endswith(";"):
+            statement = "\n".join(buf).strip()
+            buf = []
+            if statement:
+                statements.append(statement)
+    tail = "\n".join(buf).strip()
+    if tail:
+        statements.append(tail)
+    return statements
+
+
 def _apply_schema(cur):
     """Apply POSTGRES_SCHEMA.sql (idempotent CREATE ... IF NOT EXISTS DDL)."""
     path = _schema_path()
@@ -159,7 +212,8 @@ def _apply_schema(cur):
         # Extension creation needs superuser; gen_random_uuid() is built in
         # on PostgreSQL 13+ anyway.
         pass
-    cur.execute(sql)
+    for statement in _split_sql(sql):
+        cur.execute(statement)
     print(f"[OK] PostgreSQL schema applied from {path}")
 
 

@@ -7,6 +7,8 @@ service environment variables.
 import os
 from dotenv import load_dotenv
 
+from .runtime_paths import vercel_runtime, writable_runtime_dir
+
 
 def _load_project_env_files():
     """Load local project env files in a predictable order."""
@@ -31,7 +33,13 @@ class Config:
     """Shared backend configuration."""
 
     SECRET_KEY = os.environ.get('SECRET_KEY', 'mirofish-secret-key')
-    DEBUG = os.environ.get('FLASK_DEBUG', 'True').lower() == 'true'
+    # Local `python run.py` stays in debug unless FLASK_DEBUG is set.
+    # On Vercel the default used to be debug=True, which is the wrong mode
+    # for a public function.
+    DEBUG = os.environ.get(
+        'FLASK_DEBUG',
+        'false' if vercel_runtime() else 'True',
+    ).lower() == 'true'
 
     JSON_AS_ASCII = False
 
@@ -60,14 +68,20 @@ class Config:
     LLM_MODEL_NAME = NVIDIA_MODEL_NAME
 
     MAX_CONTENT_LENGTH = 50 * 1024 * 1024
-    UPLOAD_FOLDER = os.path.join(os.path.dirname(__file__), '../uploads')
+    UPLOAD_FOLDER = writable_runtime_dir(
+        os.path.join(os.path.dirname(__file__), '../uploads'),
+        '/tmp/boirsu-uploads',
+    )
     ALLOWED_EXTENSIONS = {'pdf', 'md', 'txt', 'markdown'}
 
     DEFAULT_CHUNK_SIZE = 500
     DEFAULT_CHUNK_OVERLAP = 50
 
     OASIS_DEFAULT_MAX_ROUNDS = int(os.environ.get('OASIS_DEFAULT_MAX_ROUNDS', '10'))
-    OASIS_SIMULATION_DATA_DIR = os.path.join(os.path.dirname(__file__), '../uploads/simulations')
+    OASIS_SIMULATION_DATA_DIR = writable_runtime_dir(
+        os.path.join(os.path.dirname(__file__), '../uploads/simulations'),
+        '/tmp/boirsu-uploads/simulations',
+    )
 
     OASIS_TWITTER_ACTIONS = [
         'CREATE_POST', 'LIKE_POST', 'REPOST', 'FOLLOW', 'DO_NOTHING', 'QUOTE_POST'

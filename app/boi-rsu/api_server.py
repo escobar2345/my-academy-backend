@@ -23,6 +23,7 @@ import threading
 import subprocess
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, date, timedelta
 
 from flask import Flask, jsonify, request, Response, stream_with_context, send_file
@@ -64,9 +65,7 @@ _load_backend_env()
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import boirsu  # noqa: E402  (career roadmaps, student management, AI launch)
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-
-import boirsu  # noqa: E402  (career roadmaps, student management, AI launch)
+import live_state  # noqa: E402  (Postgres bus so SSE works across Vercel instances)
 
 app = Flask(__name__)
 CORS(app)
@@ -83,8 +82,19 @@ _subscribers_lock = threading.Lock()
 
 
 def broadcast(event: str, payload: dict):
-    """Push an event to every connected browser."""
+    """Push an event to every connected browser.
+
+    With a database configured, the event is written once and every instance's
+    `/api/stream` loop reads it. Otherwise it is queued to subscribers in this
+    process only (the original single-server behaviour).
+    """
     message = {"event": event, "data": payload, "ts": datetime.now().isoformat()}
+    if live_state.enabled():
+        try:
+            live_state.publish(message)
+            return
+        except Exception as exc:
+            print("[broadcast] shared publish failed, using local hub: %s" % str(exc)[:160])
     with _subscribers_lock:
         dead = []
         for q in _subscribers:
@@ -96,20 +106,68 @@ def broadcast(event: str, payload: dict):
             _subscribers.remove(q)
 
 
+# Close the SSE response before Vercel kills the function at maxDuration.
+# EventSource reconnects on its own when the response ends (retry: 1000).
+_STREAM_LIMIT_SECONDS = 270 if os.environ.get("VERCEL") else None
+
+
+def _sse(payload, event_id=None):
+    lines = []
+    if event_id is not None:
+        lines.append("id: %s" % event_id)
+    lines.append("data: %s" % json.dumps(payload))
+    return "\n".join(lines) + "\n\n"
+
+
 @app.get("/api/stream")
 def stream():
-    """SSE endpoint the frontend subscribes to for live updates."""
+    """SSE endpoint the frontend subscribes to for live updates.
+
+    `?once=1` writes a single connected event and closes. That is the probe
+    that the realtime script is actually reachable (a hung generator cannot
+    be health-checked, and a missing route is what the browser reports as
+    a failed script).
+    """
     def gen():
+        yield "retry: 1000\n\n"
+        if request.args.get("once") == "1":
+            yield _sse({"event": "connected", "data": {}})
+            return
+
+        if live_state.enabled():
+            raw_last = request.headers.get("Last-Event-ID")
+            try:
+                cursor = int(raw_last) if raw_last else live_state.latest_id()
+            except (TypeError, ValueError):
+                cursor = live_state.latest_id()
+            yield _sse({"event": "connected", "data": {}})
+            deadline = None if _STREAM_LIMIT_SECONDS is None else time.time() + _STREAM_LIMIT_SECONDS
+            while deadline is None or time.time() < deadline:
+                try:
+                    rows = live_state.since(cursor)
+                except Exception as exc:
+                    print("[stream] poll failed: %s" % str(exc)[:160])
+                    rows = []
+                if not rows:
+                    yield ": keep-alive\n\n"
+                    time.sleep(1)
+                    continue
+                for row in rows:
+                    cursor = row["id"]
+                    yield _sse(row["payload"], event_id=cursor)
+            return
+
         q: queue.Queue = queue.Queue(maxsize=100)
         with _subscribers_lock:
             _subscribers.append(q)
         # greet the new client so it knows the pipe is open
-        yield f"data: {json.dumps({'event': 'connected', 'data': {}})}\n\n"
+        yield _sse({"event": "connected", "data": {}})
+        deadline = None if _STREAM_LIMIT_SECONDS is None else time.time() + _STREAM_LIMIT_SECONDS
         try:
-            while True:
+            while deadline is None or time.time() < deadline:
                 try:
-                    msg = q.get(timeout=20)
-                    yield f"data: {json.dumps(msg)}\n\n"
+                    msg = q.get(timeout=15)
+                    yield _sse(msg)
                 except queue.Empty:
                     # heartbeat keeps proxies from closing the connection
                     yield ": keep-alive\n\n"
@@ -119,7 +177,11 @@ def stream():
                     _subscribers.remove(q)
 
     return Response(stream_with_context(gen()), mimetype="text/event-stream",
-                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+                    headers={
+                        "Cache-Control": "no-cache",
+                        "X-Accel-Buffering": "no",
+                        "Connection": "keep-alive",
+                    })
 
 
 @app.get("/health")
@@ -1905,20 +1967,45 @@ def _classroom_room_key(course: str) -> str:
     return key or "general"
 
 
+def _blank_room() -> dict:
+    return {
+        "participants": {}, "messages": [], "lesson": None,
+        # Cohort chat starts OPEN so students can talk to each other
+        # (and to the teacher) the moment they join. A teacher can
+        # still close it from the top bar -- see
+        # POST /api/classroom/chat-permission.
+        "chat_open": True, "assignments": [],
+        # Go-Live state, shared by the room so students switch to the
+        # live teacher video automatically (no refresh):
+        #   {active, teacher_id, teacher_name, since}
+        "live": None,
+    }
+
+
 def _classroom_get(room: str) -> dict:
+    """Snapshot for reads. With Postgres configured, this is the shared room."""
+    if live_state.enabled():
+        loaded = live_state.load_room(room)
+        state = loaded if isinstance(loaded, dict) else _blank_room()
+        with _classroom_lock:
+            _classroom_rooms[room] = state
+            return state
     with _classroom_lock:
-        return _classroom_rooms.setdefault(
-            room, {"participants": {}, "messages": [], "lesson": None,
-                   # Cohort chat starts OPEN so students can talk to each other
-                   # (and to the teacher) the moment they join. A teacher can
-                   # still close it from the top bar -- see
-                   # POST /api/classroom/chat-permission.
-                   "chat_open": True, "assignments": [],
-                   # Go-Live state, shared by the room so students switch to the
-                   # live teacher video automatically (no refresh):
-                   #   {active, teacher_id, teacher_name, since}
-                   "live": None}
-        )
+        return _classroom_rooms.setdefault(room, _blank_room())
+
+
+@contextmanager
+def _locked_room(room: str):
+    """Mutate one room. Persists when the shared bus is on; otherwise the
+    original in-process lock."""
+    if not live_state.enabled():
+        with _classroom_lock:
+            yield _classroom_rooms.setdefault(room, _blank_room())
+        return
+    with live_state.locked_room(room, _blank_room) as state:
+        with _classroom_lock:
+            _classroom_rooms[room] = state
+        yield state
 
 
 def _classroom_sweep(st: dict, now: float) -> bool:
@@ -1993,7 +2080,7 @@ def classroom_state():
     course = request.args.get("course") or ""
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         _classroom_sweep(st, time.time())
         roster = _classroom_roster_payload(room, st)
         msgs = list(st["messages"])[-100:]
@@ -2018,7 +2105,7 @@ def classroom_join():
     now = time.time()
     pid = uuid.uuid4().hex[:8]
     hue = int(body.get("hue") or 0) % 360 or sum(map(ord, name)) % 360
-    with _classroom_lock:
+    with _locked_room(room) as st:
         _classroom_sweep(st, now)
         st["participants"][pid] = {
             "id": pid, "name": name[:40], "hue": hue, "raised": False,
@@ -2032,8 +2119,8 @@ def classroom_join():
         lesson = dict(st["lesson"]) if st["lesson"] else None
         chat_open = bool(st.get("chat_open"))
         live = dict(st["live"]) if st.get("live") else None
+        _classroom_system_msg(room, st, f"{name} joined the class")
     _classroom_broadcast_roster(room, st)
-    _classroom_system_msg(room, st, f"{name} joined the class")
     return jsonify({"success": True, "you": {"id": pid, "name": name, "hue": hue},
                     "room": room, "course": course.strip(),
                     **roster, "messages": msgs, "lesson": lesson,
@@ -2051,7 +2138,7 @@ def classroom_ping():
     room = _classroom_room_key(course)
     st = _classroom_get(room)
     now = time.time()
-    with _classroom_lock:
+    with _locked_room(room) as st:
         _classroom_sweep(st, now)
         p = st["participants"].get(pid)
         if not p:
@@ -2081,7 +2168,7 @@ def classroom_say():
     room = _classroom_room_key(course)
     st = _classroom_get(room)
     now = time.time()
-    with _classroom_lock:
+    with _locked_room(room) as st:
         _classroom_sweep(st, now)
         p = st["participants"].get(pid)
         if not p:
@@ -2089,10 +2176,10 @@ def classroom_say():
         if p.get("role") != "teacher" and not st.get("chat_open", False):
             return jsonify({"success": False, "error": "class chat is closed by the teacher"}), 403
         p["last_seen"] = now
-    msg = {"id": uuid.uuid4().hex[:12], "pid": pid, "name": p["name"],
-           "hue": p.get("hue", 210), "kind": "chat", "text": text[:1000],
-           "ts": datetime.now().isoformat(timespec="seconds")}
-    _classroom_append(st, msg)
+        msg = {"id": uuid.uuid4().hex[:12], "pid": pid, "name": p["name"],
+               "hue": p.get("hue", 210), "kind": "chat", "text": text[:1000],
+               "ts": datetime.now().isoformat(timespec="seconds")}
+        _classroom_append(st, msg)
     broadcast("classroom_chat", {"room": room, **msg})
     return jsonify({"success": True, "id": msg["id"]})
 
@@ -2106,7 +2193,7 @@ def classroom_voice_request():
     requested = bool(body.get("requested", True))
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         participant = st["participants"].get(pid)
         if not course or not participant:
             return jsonify({"success": False, "error": "course and participant required"}), 404
@@ -2128,7 +2215,7 @@ def classroom_voice_permission():
     approved = bool(body.get("approved"))
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         teacher = st["participants"].get(teacher_pid)
         student = st["participants"].get(student_pid)
         if not teacher or teacher.get("role") != "teacher":
@@ -2153,7 +2240,7 @@ def classroom_chat_permission():
         return jsonify({"success": False, "error": "course and pid required"}), 400
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         teacher = st["participants"].get(pid)
         if not teacher:
             return jsonify({"success": False, "error": "rejoin required"}), 404
@@ -2181,7 +2268,7 @@ def classroom_live():
         return jsonify({"success": False, "error": "course and pid required"}), 400
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         _classroom_sweep(st, time.time())
         teacher = st["participants"].get(pid)
         if not teacher:
@@ -2195,13 +2282,13 @@ def classroom_live():
         else:
             st["live"] = None
         live = dict(st["live"]) if st["live"] else None
+        _classroom_system_msg(
+            room, st,
+            ("🎥 " + (live or {}).get("teacher_name", "The teacher") +
+             " is LIVE — the live class is starting now.") if active
+            else "🔴 The teacher ended the live class."
+        )
     broadcast("classroom_live", {"room": room, "live": live, "active": active})
-    _classroom_system_msg(
-        room, st,
-        ("🎥 " + (live or {}).get("teacher_name", "The teacher") +
-         " is LIVE — the live class is starting now.") if active
-        else "🔴 The teacher ended the live class."
-    )
     return jsonify({"success": True, "live": live})
 
 
@@ -2214,7 +2301,7 @@ def classroom_leave():
         return jsonify({"success": False, "error": "course and pid required"}), 400
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         p = st["participants"].pop(pid, None)
         if not p:
             return jsonify({"success": True, "count": len(st["participants"])})
@@ -2224,10 +2311,10 @@ def classroom_leave():
         went_off_air = bool(st.get("live")) and st["live"].get("teacher_id") == pid
         if went_off_air:
             st["live"] = None
+        _classroom_system_msg(room, st, f"{name} left the class")
     _classroom_broadcast_roster(room, st)
     if went_off_air:
         broadcast("classroom_live", {"room": room, "live": None, "active": False})
-    _classroom_system_msg(room, st, f"{name} left the class")
     return jsonify({"success": True})
 
 
@@ -2248,7 +2335,7 @@ def classroom_signal():
         return jsonify({"success": False, "error": "course, sender, target and valid kind required"}), 400
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         _classroom_sweep(st, time.time())
         if sender not in st["participants"] or target not in st["participants"]:
             return jsonify({"success": False, "error": "participant not found"}), 404
@@ -2272,7 +2359,7 @@ def classroom_lesson_set():
     room = _classroom_room_key(course)
     st = _classroom_get(room)
     setter = ""
-    with _classroom_lock:
+    with _locked_room(room) as st:
         p = st["participants"].get(pid)
         if p:
             p["last_seen"] = time.time()
@@ -2316,7 +2403,7 @@ def classroom_textbook_upload():
                         "error": "course, pid, title and file_data required"}), 400
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         teacher = st["participants"].get(pid)
         if not teacher:
             return jsonify({"success": False, "error": "rejoin required"}), 404
@@ -2481,7 +2568,7 @@ def classroom_assignment_new():
                         "error": "course, pid and title required"}), 400
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         teacher = st["participants"].get(pid)
         if not teacher:
             return jsonify({"success": False, "error": "rejoin required"}), 404
@@ -2529,7 +2616,7 @@ def classroom_quiz_launch():
                         "error": "course, pid and at least one question required"}), 400
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         teacher = st["participants"].get(pid)
         if not teacher:
             return jsonify({"success": False, "error": "rejoin required"}), 404
@@ -2573,7 +2660,7 @@ def classroom_timetable_publish():
                         "error": "course, pid and at least one session required"}), 400
     room = _classroom_room_key(course)
     st = _classroom_get(room)
-    with _classroom_lock:
+    with _locked_room(room) as st:
         teacher = st["participants"].get(pid)
         if not teacher:
             return jsonify({"success": False, "error": "rejoin required"}), 404

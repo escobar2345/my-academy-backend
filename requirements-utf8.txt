@@ -15,10 +15,6 @@ openai>=1.0.0
 # Zep Cloud
 zep-cloud==3.13.0
 
-# OASIS social media simulation framework
-camel-oasis==0.2.5
-camel-ai==0.2.78
-
 # File processing
 PyMuPDF>=1.24.0
 charset-normalizer>=3.0.0
@@ -31,11 +27,13 @@ pydantic>=2.0.0
 # Additional packages used by boi-rsu scripts
 apify-client
 requests
+beautifulsoup4>=4.12
 colorama
 pillow
 reportlab
-fpdf
+fpdf2>=2.7
 qrcode
 schedule
 google-genai
+psycopg2-binary>=2.9
 

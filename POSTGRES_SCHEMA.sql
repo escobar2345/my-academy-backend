@@ -299,3 +299,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_teachers_login_email ON teachers(login_ema
 CREATE UNIQUE INDEX IF NOT EXISTS idx_partners_login_email ON partners(login_email);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_partner_fees_unique ON partner_fees(sponsor_id, course);
 
+-- ============================================================
+-- LIVE CLASSROOM  (shared across Vercel / multi-process instances)
+-- ------------------------------------------------------------
+-- In-memory rooms and the SSE subscriber list only work inside one
+-- process. These two tables are the bus every instance reads.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS realtime_events (
+  id BIGSERIAL PRIMARY KEY,
+  event TEXT NOT NULL,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_realtime_events_id ON realtime_events (id);
+
+CREATE TABLE IF NOT EXISTS classroom_rooms (
+  room TEXT PRIMARY KEY,
+  state JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
