@@ -9,6 +9,8 @@ import logging
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 
+from ..runtime_paths import pick_writable_dir, vercel_runtime
+
 
 def _ensure_utf8_stdout():
     """
@@ -23,8 +25,14 @@ def _ensure_utf8_stdout():
             sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 
-# 日志目录
-LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'logs')
+# 日志目录. On Vercel the project directory is read-only, so this falls
+# back to /tmp (or stdout only) instead of crashing import.
+_PROJECT_LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'logs')
+LOG_DIR = str(pick_writable_dir((
+    '/tmp/boirsu-logs' if vercel_runtime() else _PROJECT_LOG_DIR,
+    '/tmp/boirsu-logs',
+    _PROJECT_LOG_DIR,
+)))
 
 
 def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.Logger:
@@ -38,9 +46,6 @@ def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.
     Returns:
         配置好的日志器
     """
-    # 确保日志目录存在
-    os.makedirs(LOG_DIR, exist_ok=True)
-    
     # 创建日志器
     logger = logging.getLogger(name)
     logger.setLevel(level)
@@ -62,17 +67,25 @@ def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.
         '[%(asctime)s] %(levelname)s: %(message)s',
         datefmt='%H:%M:%S'
     )
-    
+
     # 1. 文件处理器 - 详细日志（按日期命名，带轮转）
-    log_filename = datetime.now().strftime('%Y-%m-%d') + '.log'
-    file_handler = RotatingFileHandler(
-        os.path.join(LOG_DIR, log_filename),
-        maxBytes=10 * 1024 * 1024,  # 10MB
-        backupCount=5,
-        encoding='utf-8'
-    )
-    file_handler.setLevel(logging.DEBUG)
-    file_handler.setFormatter(detailed_formatter)
+    # A read-only filesystem must not take the API down; stdout is enough
+    # for `vercel logs`.
+    try:
+        if LOG_DIR:
+            os.makedirs(LOG_DIR, exist_ok=True)
+            log_filename = datetime.now().strftime('%Y-%m-%d') + '.log'
+            file_handler = RotatingFileHandler(
+                os.path.join(LOG_DIR, log_filename),
+                maxBytes=10 * 1024 * 1024,  # 10MB
+                backupCount=5,
+                encoding='utf-8'
+            )
+            file_handler.setLevel(logging.DEBUG)
+            file_handler.setFormatter(detailed_formatter)
+            logger.addHandler(file_handler)
+    except OSError as exc:
+        print("[logger] file logging disabled: %s" % exc)
     
     # 2. 控制台处理器 - 简洁日志（INFO及以上）
     # 确保 Windows 下使用 UTF-8 编码，避免中文乱码
@@ -82,7 +95,6 @@ def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.
     console_handler.setFormatter(simple_formatter)
     
     # 添加处理器
-    logger.addHandler(file_handler)
     logger.addHandler(console_handler)
     
     return logger

@@ -25,11 +25,12 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # Python dependencies first so the layer cache survives code edits.
-# NOTE: this installs requirements.txt (NOT pyproject.toml) - the
-# pyproject dependency list is incomplete for the boi-rsu scripts.
-COPY requirements.txt ./
+# requirements.txt is the API runtime. requirements-sim.txt is the
+# OASIS/CAMEL stack used by scripts/run_*_simulation.py. Vercel installs
+# only requirements.txt so that ML stack stays out of the function bundle.
+COPY requirements.txt requirements-sim.txt ./
 RUN pip install --upgrade pip \
- && pip install -r requirements.txt
+ && pip install -r requirements.txt -r requirements-sim.txt
 
 # Application source
 COPY . .

@@ -39,7 +39,10 @@ try:
         sys.path.insert(0, _here)
     import pgdb as _pgdb
     db = _pgdb.pg
-    print("[OK] PostgreSQL database configured: " + _pgdb._mask(_pgdb.DATABASE_URL))
+    if _pgdb.DATABASE_URL:
+        print("[OK] PostgreSQL database configured: " + _pgdb._mask(_pgdb.DATABASE_URL))
+    else:
+        print("[WARN] DATABASE_URL is not set. Portal, login, and shared realtime stay off until it is.")
 except ImportError:
     db = None
     print("[WARN] pgdb/psycopg2 not available. Install with: pip install psycopg2-binary")
@@ -127,7 +130,36 @@ DEEPGRAM_VOICE = "aura-orion-en"  # Professional male voice
 # DATABASE_URL is read inside pgdb.py from backend/.env or the real
 # environment; `db` is the shared chain-style query client from pgdb.
 
-BASE_DIR = Path(os.path.expanduser("~/.openclaw-boirsu/workspace"))
+def _pick_data_dir():
+    """Home-directory workspace locally; /tmp when that path is read-only.
+
+    Importing this module used to call mkdir() on ~/.openclaw-boirsu and
+    abort the whole process with EROFS on Vercel, before any route existed.
+    """
+    override = os.environ.get("BOIRSU_DATA_DIR", "").strip()
+    home = Path(os.path.expanduser("~/.openclaw-boirsu/workspace"))
+    tmp = Path("/tmp/boirsu-workspace")
+    candidates = []
+    if override:
+        candidates.append(Path(override))
+    if os.environ.get("VERCEL"):
+        candidates.append(tmp)
+    candidates.extend((home, tmp))
+    last = tmp
+    for path in candidates:
+        last = path
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            probe = path / ".write-probe"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return path
+        except OSError:
+            continue
+    return last
+
+
+BASE_DIR = _pick_data_dir()
 STUDENTS_DIR = BASE_DIR / "students"
 COURSES_DIR = BASE_DIR / "courses"
 ASSIGNMENTS_DIR = BASE_DIR / "assignments"
@@ -139,7 +171,10 @@ TIMETABLES_DIR = BASE_DIR / "timetables"
 
 for d in [STUDENTS_DIR, COURSES_DIR, ASSIGNMENTS_DIR,
           CERTS_DIR, REPORTS_DIR, NOTES_DIR, TEXTBOOKS_DIR, TIMETABLES_DIR]:
-    d.mkdir(parents=True, exist_ok=True)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as _dir_exc:
+        print("[WARN] Could not create %s: %s" % (d, _dir_exc))
 
 # ============================================================
 # CAREER ROADMAPS

@@ -1,0 +1,6 @@
+# Optional OASIS / CAMEL stack used only by scripts/run_*_simulation.py.
+# Installed by the Docker/Railway image. Kept out of requirements.txt so a
+# Vercel Python function does not try to bundle this ML stack into the
+# 500 MB function limit (the API server does not import it at startup).
+camel-oasis==0.2.5
+camel-ai==0.2.78

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "wsgi.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{tests/**,app/boi-rsu/tests/**,app/boi-rsu/test_output/**,app/boi-rsu/test_output_both/**,app/boi-rsu/test_with_voice/**,app/boi-rsu/AI-TUTOR/**,scripts/**,**/*.pdf,uv.lock}"
+    }
+  }
+}

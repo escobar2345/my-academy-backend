@@ -39,6 +39,7 @@ for _p in (BASE, BOI_RSU_DIR):
         sys.path.insert(0, _p)
 
 from flask import Flask, jsonify, send_from_directory  # noqa: E402
+from flask_cors import CORS  # noqa: E402
 from werkzeug.serving import run_simple  # noqa: E402
 
 from app import create_app  # noqa: E402  (main boirsu app - same as run.py)
@@ -69,6 +70,10 @@ API_SERVER_PREFIXES = (
     "/api/timetable",
     "/api/start-ai-class",
     "/api/videos",
+    # Job Offer page (vite.config.js proxies /api/jobs to api_server). Without
+    # this prefix the catch-all /api mount sends the request to the main app,
+    # which has no jobs route, so production returned 404.
+    "/api/jobs",
     # School-portal PostgreSQL bridge (src/lib/pgdb.js -> /api/portal/*) and the
     # student library (boi-school/aiClient.js -> /api/library/*). Both are
     # defined ONLY in api_server.py, so without these two entries they fell
@@ -79,29 +84,47 @@ API_SERVER_PREFIXES = (
 )
 
 # ---- Static frontend (built by `npm run build` into frontend/dist) ----
+# This repo is the API only. frontend/dist is not here, so the old handler
+# called send_from_directory() on a missing index.html and the deployment
+# URL returned 500 the moment someone opened it.
 static_app = Flask(__name__, static_folder=None)
+CORS(static_app, resources={r"/*": {"origins": "*"}})
+
+
+def _health_payload():
+    return {
+        "ok": True,
+        "service": "boi-rsu-production",
+        "mounted": ["main", "api_server", "partner_auth"],
+    }
 
 
 @static_app.get("/healthz")
 def healthz():
-    return jsonify(
-        {
-            "ok": True,
-            "service": "boi-rsu-production",
-            "mounted": ["main", "api_server", "partner_auth"],
-        }
-    )
+    return jsonify(_health_payload())
 
 
 @static_app.route("/", defaults={"path": ""})
 @static_app.route("/<path:path>")
 def spa(path):
-    candidate = os.path.join(FRONTEND_DIST, path)
-    if path and os.path.isfile(candidate):
-        return send_from_directory(FRONTEND_DIST, path)
-    # SPA fallback: vue-router uses history mode, so client-side URLs like
-    # /admin or /classroom/teacher must serve index.html.
-    return send_from_directory(FRONTEND_DIST, "index.html")
+    index_html = os.path.join(FRONTEND_DIST, "index.html")
+    if os.path.isdir(FRONTEND_DIST):
+        candidate = os.path.join(FRONTEND_DIST, path)
+        if path and os.path.isfile(candidate):
+            return send_from_directory(FRONTEND_DIST, path)
+        # SPA fallback: vue-router uses history mode, so client-side URLs like
+        # /admin or /classroom/teacher must serve index.html.
+        if os.path.isfile(index_html):
+            return send_from_directory(FRONTEND_DIST, "index.html")
+    if not path or path == "healthz":
+        return jsonify(_health_payload())
+    return jsonify(
+        {
+            **_health_payload(),
+            "error": "This host is the API. Open the frontend for the site UI.",
+            "path": "/" + path,
+        }
+    ), 404
 
 
 class PrefixDispatcher:
@@ -125,6 +148,20 @@ dispatcher = PrefixDispatcher(
     + [("/api", main_app), ("/health", main_app)],
     fallback=static_app,
 )
+
+
+class _FrontDoor(Flask):
+    """Flask instance named `app` so Vercel will load this module.
+
+    Overriding `wsgi_app` keeps the three real Flask apps (and their absolute
+    paths) and only changes which object the platform calls.
+    """
+
+    def wsgi_app(self, environ, start_response):
+        return dispatcher(environ, start_response)
+
+
+app = _FrontDoor("boi-rsu-production")
 
 if __name__ == "__main__":
     # Make sure the uploads folder exists (teacher PDFs / generated lessons).

@@ -36,7 +36,10 @@ def _clean(text):
 
 def _parse_cards(html):
     """Extract course dicts from the search page's tracking anchors."""
-    soup = BeautifulSoup(html, 'lxml')
+    # html.parser is in the standard library. The lxml parser is a native
+    # build that is not installed here, and asking for it crashes the search
+    # route (and used to be a reason the whole app failed to import).
+    soup = BeautifulSoup(html, 'html.parser')
     results, seen = [], set()
     for a in soup.select('a[data-track-click="course_click"][data-track-props]'):
         try:
