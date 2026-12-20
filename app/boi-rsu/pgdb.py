@@ -214,6 +214,26 @@ def _apply_schema(cur):
         pass
     for statement in _split_sql(sql):
         cur.execute(statement)
+    # Belt-and-braces: grokbot_payments must exist even if an older schema
+    # file was deployed without the table. CREATE IF NOT EXISTS is idempotent.
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS grokbot_payments (
+          id BIGSERIAL PRIMARY KEY,
+          email TEXT NOT NULL,
+          paystack_reference TEXT NOT NULL UNIQUE,
+          amount_ngn INTEGER NOT NULL,
+          tier TEXT NOT NULL,
+          verified_at TIMESTAMP NOT NULL DEFAULT NOW()
+        )
+        """
+    )
+    try:
+        cur.execute(
+            "ALTER TABLE students ALTER COLUMN payment_status SET DEFAULT 'pending'"
+        )
+    except Exception:
+        pass
     print(f"[OK] PostgreSQL schema applied from {path}")
 
 

@@ -1756,9 +1756,15 @@ def save_students(students):
 def enroll_student(name, phone, email, career_path, experience_level="beginner",
                    course_name="", track="", goals=None, duration_months=None,
                    class_minutes=60, extra_fields=None,
-                   preferred_time="", preferred_daily_times=None):
+                   preferred_time="", preferred_daily_times=None,
+                   payment_status="pending", verified_payment=False):
     """
-    Enroll a new student after payment confirmation.
+    Enroll a new student.
+
+    New records start as payment_status='pending'. Only a server-verified
+    Paystack payment (verified_payment=True, used by POST /api/grokbot/verify)
+    may create the row as 'paid'. Client-supplied payment_status in
+    extra_fields is ignored so a registration form cannot mark itself paid.
 
     Works with PostgreSQL when configured, and falls back to the local JSON
     store otherwise, so registration never silently loses an applicant.
@@ -1809,7 +1815,9 @@ def enroll_student(name, phone, email, career_path, experience_level="beginner",
         "class_type": class_type,
         "class_group": class_group,
         "enrolled_date": datetime.now().isoformat(),
-        "payment_status": "paid",
+        # Unverified enrollments stay pending. Grok Bot checkout marks paid
+        # only after Paystack verification succeeds on the server.
+        "payment_status": "paid" if verified_payment else "pending",
         "current_month": 1,
         "current_topic_index": 0,
         "classes_attended": 0,
@@ -1826,6 +1834,10 @@ def enroll_student(name, phone, email, career_path, experience_level="beginner",
         "certificate_issued": False,
     }
     for key, value in (extra_fields or {}).items():
+        # Never let the caller overwrite payment_status or stash a plaintext
+        # password on the student row.
+        if key in ("payment_status", "password", "password_hash", "password_salt"):
+            continue
         if value not in (None, "", []):
             student[key] = value
 

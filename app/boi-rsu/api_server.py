@@ -66,9 +66,11 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 import boirsu  # noqa: E402  (career roadmaps, student management, AI launch)
 import live_state  # noqa: E402  (Postgres bus so SSE works across Vercel instances)
+from grokbot_payments import grokbot_bp  # noqa: E402
 
 app = Flask(__name__)
 CORS(app)
+app.register_blueprint(grokbot_bp)
 
 _jobs_cache = {"expires_at": 0.0, "jobs": []}
 _jobs_cache_lock = threading.Lock()
@@ -3091,6 +3093,7 @@ def portal_update():
     try:
         row = body.get("row") or {}
         row = {k: v for k, v in row.items() if k in _portal_table_columns(table)}
+        row = _sanitize_student_portal_row(table, row, writing_new=False)
         query = _pgdb.pg.table(table).update(row)
         for key, value in (body.get("eq") or {}).items():
             query.eq(key, value)
@@ -3116,7 +3119,12 @@ def portal_upsert():
         on_conflict = body.get("onConflict") or "id"
         filtered = []
         for row in rows:
-            filtered.append({k: v for k, v in (row or {}).items() if k in _portal_table_columns(table)})
+            cleaned = {k: v for k, v in (row or {}).items() if k in _portal_table_columns(table)}
+            # Upsert may insert or update. Drop payment_status so a new row
+            # takes the table default ('pending') and an existing paid row
+            # is not overwritten by the registration form.
+            cleaned = _sanitize_student_portal_row(table, cleaned, writing_new=False)
+            filtered.append(cleaned)
         result = _pgdb.pg.table(table).upsert(filtered, onConflict=on_conflict).execute()
         return jsonify({"data": result.data, "error": None})
     except _pgdb.PgError as e:
@@ -3281,6 +3289,23 @@ def _portal_count():
         return _portal_error_response(e)
 
 
+def _sanitize_student_portal_row(table, row, *, writing_new):
+    """Stop the browser from marking a student paid.
+
+    students.payment_status is a server-owned field. Portal inserts always
+    land as pending; updates/upserts cannot flip the flag to paid. Dashboard
+    reads are unchanged — they still return whatever the server stored.
+    """
+    if table != "students" or not isinstance(row, dict):
+        return row
+    cleaned = dict(row)
+    if writing_new:
+        cleaned["payment_status"] = "pending"
+    else:
+        cleaned.pop("payment_status", None)
+    return cleaned
+
+
 def _portal_insert():
     body = request.get_json(silent=True) or {}
     table = (body.get("table") or "").strip()
@@ -3289,6 +3314,7 @@ def _portal_insert():
     try:
         row = body.get("row") or {}
         row = {k: v for k, v in row.items() if k in _portal_table_columns(table)}
+        row = _sanitize_student_portal_row(table, row, writing_new=True)
         result = _pgdb.pg.table(table).insert(row).execute()
         return jsonify({"data": result.data, "error": None})
     except _pgdb.PgError as e:
