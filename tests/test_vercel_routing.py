@@ -80,3 +80,14 @@ def test_boirsu_courses_still_mount_on_the_main_app():
     response = app.test_client().get("/api/boirsu/courses")
     assert response.status_code == 200
     assert response.get_json()["success"] is True
+
+
+def test_grokbot_price_is_served_by_the_production_router():
+    response = app.test_client().get("/api/grokbot/price")
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body["currency"] == "NGN"
+    assert body["regular_price"] == 50000
+    assert body["early_bird_limit"] == 5
+    assert "price" in body
+    assert "tier" in body

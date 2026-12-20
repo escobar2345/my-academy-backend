@@ -18,6 +18,7 @@ def test_schema_file_splits_into_individual_statements():
                for stmt in statements)
     assert any("realtime_events" in stmt for stmt in statements)
     assert any("classroom_rooms" in stmt for stmt in statements)
+    assert any("grokbot_payments" in stmt for stmt in statements)
     # A full-line comment that contains a semicolon must not become its own command.
     assert all(not stmt.lstrip().startswith("--") for stmt in statements)
     joined = "\n".join(statements)

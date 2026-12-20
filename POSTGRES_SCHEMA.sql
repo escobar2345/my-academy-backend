@@ -10,6 +10,9 @@
 -- Matches every field the code reads/writes today, including the full
 -- registration form (course_name, track, goals, location, qualification...)
 -- from registration.vue + boirsu.enroll_student().
+-- students.payment_status defaults to 'pending'. Only a server-verified
+-- Paystack payment (POST /api/grokbot/verify or /api/paystack/verify)
+-- may mark a student 'paid'.
 -- ============================================================
 -- NOTE: Row Level Security / policies were a Supabase-only concept.
 -- The browser never touches the database directly any more — every
@@ -49,7 +52,7 @@ CREATE TABLE IF NOT EXISTS students (
   track TEXT,
   course_name TEXT,
   enrolled_date TIMESTAMP DEFAULT NOW(),
-  payment_status TEXT DEFAULT 'paid',
+  payment_status TEXT DEFAULT 'pending',
   current_month INTEGER DEFAULT 1,
   current_topic_index INTEGER DEFAULT 0,
   classes_attended INTEGER DEFAULT 0,
@@ -253,6 +256,10 @@ CREATE TABLE IF NOT EXISTS partner_fees (
 -- ============================================================
 -- INDEXES
 -- ============================================================
+-- Existing databases created with DEFAULT 'paid' keep their rows; only the
+-- default for NEW inserts changes. Portal writes can no longer set 'paid'.
+ALTER TABLE students ALTER COLUMN payment_status SET DEFAULT 'pending';
+
 CREATE INDEX IF NOT EXISTS idx_students_email ON students(email);
 CREATE INDEX IF NOT EXISTS idx_students_phone ON students(phone);
 CREATE INDEX IF NOT EXISTS idx_students_career_path ON students(career_path);
@@ -318,4 +325,28 @@ CREATE TABLE IF NOT EXISTS classroom_rooms (
   state JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- ============================================================
+-- GROK BOT PAYMENTS  (Lip Academy AI Automation Course)
+-- ------------------------------------------------------------
+-- Verified Paystack payments for Grok Bot. The registration price
+-- is derived from COUNT(*) on this table, never from the client-
+-- written students.payment_status flag:
+--   first 5 verified rows -> early_bird ₦10,000
+--   every later verified row -> standard ₦15,000
+-- paystack_reference is UNIQUE so a successful charge cannot be
+-- replayed to enroll a second student.
+-- Applied automatically on backend startup (CREATE TABLE IF NOT
+-- EXISTS) and documented here so a hand-applied schema matches.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS grokbot_payments (
+  id BIGSERIAL PRIMARY KEY,
+  email TEXT NOT NULL,
+  paystack_reference TEXT NOT NULL UNIQUE,
+  amount_ngn INTEGER NOT NULL,
+  tier TEXT NOT NULL,
+  verified_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_grokbot_payments_email ON grokbot_payments(email);
+CREATE INDEX IF NOT EXISTS idx_grokbot_payments_verified_at ON grokbot_payments(verified_at);
 

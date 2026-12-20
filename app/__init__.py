@@ -89,6 +89,18 @@ def create_app(config_class=Config):
     # World-wide course search for the boi-school registration page
     # (/api/courses/search?q=... — proxied from the Vite dev server).
     app.register_blueprint(courses_bp, url_prefix='/api')
+    # Local Vite catch-all sends unmatched /api/* to this app (:5001).
+    # Register Grok Bot pricing here as well as on api_server so
+    # /api/grokbot/price and /api/grokbot/verify still resolve.
+    try:
+        import sys as _sys
+        _boi_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'boi-rsu')
+        if _boi_dir not in _sys.path:
+            _sys.path.insert(0, _boi_dir)
+        from grokbot_payments import grokbot_bp
+        app.register_blueprint(grokbot_bp)
+    except Exception as exc:  # pragma: no cover - optional if boi-rsu deps missing
+        logger.warning('Grok Bot payment routes not mounted: %s', exc)
 
     @app.route('/health')
     def health():

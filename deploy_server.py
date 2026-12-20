@@ -65,6 +65,10 @@ API_SERVER_PREFIXES = (
     "/api/roadmap",
     "/api/progress",
     "/api/paystack",
+    # Lip Academy Grok Bot price + Paystack verification. The frontend
+    # proxies /api/* to this backend; without this prefix production
+    # would send /api/grokbot/* to the main app and 404.
+    "/api/grokbot",
     "/api/textbooks",
     "/api/classroom",
     "/api/timetable",
