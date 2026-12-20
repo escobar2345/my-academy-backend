@@ -195,10 +195,10 @@ def test_verify_success_records_course_and_paid_student(client, monkeypatch, led
     assert body["tier"] == "early_bird"
     assert body["early_bird_remaining"] == 4
     assert body["reference"] == "REF-OK"
-    assert body["course_name"] == "AI Automation Course"
+    assert body["course_name"] == "AI Income Mastery: Build Automated Cashflow"
     assert body["student"]["email"] == "ada@example.com"
     assert body["student"]["payment_status"] == "paid"
-    assert body["student"]["course_name"] == "AI Automation Course"
+    assert body["student"]["course_name"] == "AI Income Mastery: Build Automated Cashflow"
 
     payments = json.loads((ledger / "grokbot_payments.json").read_text(encoding="utf-8"))
     assert len(payments) == 1
@@ -207,7 +207,7 @@ def test_verify_success_records_course_and_paid_student(client, monkeypatch, led
 
     students = json.loads((ledger / "students.json").read_text(encoding="utf-8"))
     student = next(iter(students.values()))
-    assert student["course_name"] == "AI Automation Course"
+    assert student["course_name"] == "AI Income Mastery: Build Automated Cashflow"
     assert student["payment_status"] == "paid"
     assert student["qualification"] == "BSc"
     assert student.get("password_hash")

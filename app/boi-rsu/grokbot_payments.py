@@ -2,7 +2,7 @@
 """
 Grok Bot tiered pricing + Paystack verification for Lip Academy.
 
-The AI Automation Course itself is free. Students pay a discounted Grok Bot
+The AI Income Mastery: Build Automated Cashflow course itself is free. Students pay a discounted Grok Bot
 price (regular ₦50,000):
 
   - first 5 verified rows in grokbot_payments -> ₦10,000 (early_bird)
@@ -27,7 +27,7 @@ EARLY_BIRD_PRICE_NGN = 10000
 STANDARD_PRICE_NGN = 15000
 EARLY_BIRD_LIMIT = 5
 CURRENCY = "NGN"
-COURSE_NAME = "AI Automation Course"
+COURSE_NAME = "AI Income Mastery: Build Automated Cashflow"
 
 # Fields a registration payload may carry. Anything else is ignored so a
 # client cannot smuggle payment_status=paid through this endpoint.
@@ -379,7 +379,7 @@ def _public_student(student):
 
 
 def save_paid_student(body, email):
-    """Create or update the student as paid for the AI Automation Course."""
+    """Create or update the student as paid for AI Income Mastery: Build Automated Cashflow."""
     import boirsu
 
     email = str(email or "").strip().lower()

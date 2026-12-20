@@ -327,7 +327,7 @@ CREATE TABLE IF NOT EXISTS classroom_rooms (
 );
 
 -- ============================================================
--- GROK BOT PAYMENTS  (Lip Academy AI Automation Course)
+-- GROK BOT PAYMENTS  (Lip Academy AI Income Mastery: Build Automated Cashflow)
 -- ------------------------------------------------------------
 -- Verified Paystack payments for Grok Bot. The registration price
 -- is derived from COUNT(*) on this table, never from the client-
